@@ -1,0 +1,19 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ollama-scaler
+  namespace: ollama
+spec:
+  scaleTargetRef:
+    name: ollama
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  cooldownPeriod: 120
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        metricName: queue_depth
+        # Scale when average pending requests per pod exceeds 3
+        query: sum(queue_depth) / count(kube_deployment_status_replicas{deployment="ollama"})
+        threshold: "3"

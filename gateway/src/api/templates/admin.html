@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ollama Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .progress-bar { transition: width 0.4s ease; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-800 min-h-screen font-sans">
+
+<header class="bg-gray-900 text-white px-6 py-4 flex items-center justify-between shadow">
+  <div class="flex items-center gap-3">
+    <span class="text-2xl">🦙</span>
+    <h1 class="text-xl font-bold tracking-tight">Ollama Admin</h1>
+  </div>
+  <span id="last-refresh" class="text-xs text-gray-400"></span>
+</header>
+
+<main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+
+  <!-- System resources -->
+  <section class="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
+    <h2 class="font-semibold text-gray-700 mb-4 text-sm uppercase tracking-wide">Host Resources</h2>
+    <div id="system-stats" class="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div class="animate-pulse bg-gray-100 rounded-lg h-16"></div>
+      <div class="animate-pulse bg-gray-100 rounded-lg h-16"></div>
+      <div class="animate-pulse bg-gray-100 rounded-lg h-16"></div>
+      <div class="animate-pulse bg-gray-100 rounded-lg h-16"></div>
+    </div>
+    <div class="mt-4">
+      <div class="flex justify-between text-xs text-gray-500 mb-1">
+        <span>RAM usage</span>
+        <span id="ram-label">—</span>
+      </div>
+      <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
+        <div id="ram-bar" class="h-2 bg-blue-500 rounded-full progress-bar" style="width:0%"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Catalog / Installed / Installing tabs -->
+  <section class="bg-white rounded-xl shadow-sm border border-gray-200">
+
+    <!-- Tab bar -->
+    <div class="flex items-center border-b border-gray-200 px-5 pt-4">
+      <!-- Tabs -->
+      <nav class="flex gap-1 flex-1">
+        <button onclick="setTab('all')" id="tab-all" class="tab-btn active-tab px-4 py-2 text-sm font-medium rounded-t-lg">
+          All models
+        </button>
+        <button onclick="setTab('installed')" id="tab-installed" class="tab-btn inactive-tab px-4 py-2 text-sm font-medium rounded-t-lg">
+          Installed
+        </button>
+        <button onclick="setTab('installing')" id="tab-installing" class="tab-btn inactive-tab px-4 py-2 text-sm font-medium rounded-t-lg flex items-center gap-1.5">
+          Installing
+          <span id="installing-badge" class="hidden px-1.5 py-0.5 rounded-full bg-blue-500 text-white text-xs leading-none">0</span>
+        </button>
+      </nav>
+      <!-- Fit legend (hidden on installing tab) -->
+      <div id="fit-legend" class="flex gap-2 text-xs pb-1">
+        <span class="px-2 py-0.5 rounded-full bg-green-100 text-green-800 border border-green-200">safe</span>
+        <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-200">ok</span>
+        <span class="px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-800 border border-yellow-200">tight</span>
+        <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-600 border border-red-200">too large</span>
+      </div>
+    </div>
+
+    <div class="p-5">
+
+      <!-- Catalog panel (all / installed) -->
+      <div id="panel-catalog">
+        <div id="catalog-list" class="space-y-2">
+          <div class="animate-pulse bg-gray-100 rounded-lg h-14"></div>
+          <div class="animate-pulse bg-gray-100 rounded-lg h-14"></div>
+          <div class="animate-pulse bg-gray-100 rounded-lg h-14"></div>
+        </div>
+      </div>
+
+      <!-- Installing panel -->
+      <div id="panel-installing" class="hidden space-y-3">
+        <p id="no-installs" class="text-gray-400 text-sm py-8 text-center">No active installations.</p>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<script>
+  /* ── state ─────────────────────────────────────────────── */
+  let catalogData = [];
+  let systemData  = null;
+  let activeTab   = 'all';
+
+  // pulls[name] = { pct: 0-100, status: string, error: bool, done: bool }
+  const pulls = {};
+
+  /* ── fit display ────────────────────────────────────────── */
+  const fitLabel = { safe: 'safe', ok: 'ok', tight: 'tight', too_large: 'too large' };
+  const fitClass = {
+    safe:      'bg-green-100 text-green-800 border-green-200',
+    ok:        'bg-blue-100 text-blue-800 border-blue-200',
+    tight:     'bg-yellow-100 text-yellow-800 border-yellow-200',
+    too_large: 'bg-red-100 text-red-600 border-red-200',
+  };
+  const tagClass = 'px-1.5 py-0.5 rounded text-xs bg-gray-100 text-gray-500';
+
+  function mb(val) {
+    return val >= 1024 ? `${(val / 1024).toFixed(1)} GB` : `${val} MB`;
+  }
+
+  /* ── tabs ───────────────────────────────────────────────── */
+  const ACTIVE   = 'tab-btn px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 border-gray-900 text-gray-900';
+  const INACTIVE = 'tab-btn px-4 py-2 text-sm font-medium rounded-t-lg text-gray-500 hover:text-gray-700';
+
+  function setTab(tab) {
+    activeTab = tab;
+    ['all', 'installed', 'installing'].forEach(t => {
+      document.getElementById('tab-' + t).className =
+        (t === tab ? ACTIVE : INACTIVE) + (t === 'installing' ? ' flex items-center gap-1.5' : '');
+    });
+    document.getElementById('panel-catalog').classList.toggle('hidden', tab === 'installing');
+    document.getElementById('panel-installing').classList.toggle('hidden', tab !== 'installing');
+    document.getElementById('fit-legend').classList.toggle('hidden', tab === 'installing');
+    if (tab !== 'installing') renderCatalog();
+  }
+
+  function updateInstallingBadge() {
+    const active = Object.values(pulls).filter(p => !p.done).length;
+    const badge = document.getElementById('installing-badge');
+    badge.textContent = active;
+    badge.classList.toggle('hidden', active === 0);
+  }
+
+  /* ── system resources ───────────────────────────────────── */
+  async function loadSystem() {
+    const r = await fetch('/admin/api/system');
+    systemData = await r.json();
+    const pct = systemData.ram_usage_pct;
+    const bar = document.getElementById('ram-bar');
+    bar.style.width = pct + '%';
+    bar.className = `h-2 rounded-full progress-bar ${pct > 85 ? 'bg-red-500' : pct > 60 ? 'bg-yellow-500' : 'bg-blue-500'}`;
+    document.getElementById('ram-label').textContent =
+      `${mb(systemData.used_ram_mb)} / ${mb(systemData.total_ram_mb)} (${pct}%)`;
+    document.getElementById('system-stats').innerHTML = [
+      stat('Total RAM',  mb(systemData.total_ram_mb),  '🧠'),
+      stat('Available',  mb(systemData.available_ram_mb), '✅'),
+      stat('CPU Cores',  systemData.cpu_count,          '⚙️'),
+      stat('CPU Freq',   systemData.cpu_freq_mhz ? `${systemData.cpu_freq_mhz} MHz` : '—', '⚡'),
+    ].join('');
+  }
+
+  function stat(label, value, icon) {
+    return `<div class="bg-gray-50 rounded-lg p-3 border border-gray-100">
+      <div class="text-lg">${icon}</div>
+      <div class="font-semibold text-gray-800">${value}</div>
+      <div class="text-xs text-gray-400">${label}</div>
+    </div>`;
+  }
+
+  /* ── catalog ────────────────────────────────────────────── */
+  async function loadCatalog() {
+    const r = await fetch('/admin/api/catalog');
+    catalogData = await r.json();
+    if (activeTab !== 'installing') renderCatalog();
+    document.getElementById('last-refresh').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  }
+
+  function renderCatalog() {
+    let items = activeTab === 'installed'
+      ? catalogData.filter(m => m.installed)
+      : catalogData;
+
+    const el = document.getElementById('catalog-list');
+    el.innerHTML = items.length === 0
+      ? `<p class="text-gray-400 text-sm py-8 text-center">No models here yet.</p>`
+      : items.map(modelRow).join('');
+  }
+
+  function modelRow(m) {
+    const fc      = fitClass[m.fit] || fitClass.safe;
+    const tagsHtml = m.tags.map(t => `<span class="${tagClass}">${t}</span>`).join(' ');
+    const ramPct  = systemData ? Math.min(100, Math.round(m.ram_mb / systemData.total_ram_mb * 100)) : 0;
+    const isPulling = m.name in pulls && !pulls[m.name].done;
+
+    let actionBtn;
+    if (isPulling) {
+      actionBtn = `<button onclick="setTab('installing')"
+          class="shrink-0 px-3 py-1.5 text-xs rounded-lg bg-blue-50 text-blue-600 border border-blue-200 animate-pulse">
+          Installing…
+        </button>`;
+    } else if (m.installed) {
+      actionBtn = `<button onclick="deleteModel('${m.name}')"
+          class="shrink-0 px-3 py-1.5 text-xs rounded-lg bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition">
+          Delete
+        </button>`;
+    } else if (m.fit === 'too_large') {
+      actionBtn = `<button disabled
+          class="shrink-0 px-3 py-1.5 text-xs rounded-lg bg-gray-100 text-gray-400 border border-gray-200 cursor-not-allowed">
+          Too large
+        </button>`;
+    } else {
+      actionBtn = `<button onclick="pullModel('${m.name}')"
+          class="shrink-0 px-3 py-1.5 text-xs rounded-lg bg-gray-900 text-white hover:bg-gray-700 transition">
+          Pull
+        </button>`;
+    }
+
+    return `<div class="flex items-center gap-3 p-3 rounded-lg border border-gray-100 hover:border-gray-200 hover:bg-gray-50 transition">
+      <span class="shrink-0 text-xs px-2 py-0.5 rounded-full border font-medium ${fc}">${fitLabel[m.fit]}</span>
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="font-medium text-sm">${m.name}</span>
+          ${m.installed ? '<span class="text-xs text-green-600 font-medium">✓ installed</span>' : ''}
+          ${tagsHtml}
+        </div>
+        <p class="text-xs text-gray-500 mt-0.5 truncate">${m.description}</p>
+        <div class="mt-1.5 flex items-center gap-2">
+          <div class="h-1 flex-1 bg-gray-100 rounded-full overflow-hidden max-w-32">
+            <div class="h-1 rounded-full ${m.fit === 'too_large' ? 'bg-red-400' : m.fit === 'tight' ? 'bg-yellow-400' : 'bg-blue-400'}"
+                 style="width:${ramPct}%"></div>
+          </div>
+          <span class="text-xs text-gray-400">${mb(m.ram_mb)} · ${m.params}</span>
+        </div>
+      </div>
+      ${actionBtn}
+    </div>`;
+  }
+
+  /* ── installing panel ───────────────────────────────────── */
+  function renderInstalling() {
+    const panel = document.getElementById('panel-installing');
+    const names = Object.keys(pulls);
+
+    if (names.length === 0) {
+      panel.innerHTML = `<p id="no-installs" class="text-gray-400 text-sm py-8 text-center">No active installations.</p>`;
+      return;
+    }
+
+    panel.innerHTML = names.map(name => {
+      const p = pulls[name];
+      const barColor = p.error ? 'bg-red-500' : p.done ? 'bg-green-500' : 'bg-blue-500';
+      const label    = p.error ? '❌ Failed' : p.done ? '✅ Done' : '⬇ Downloading';
+      return `<div class="border border-gray-100 rounded-xl p-4 space-y-2">
+        <div class="flex items-center justify-between">
+          <div>
+            <span class="font-medium text-sm">${name}</span>
+            <span class="ml-2 text-xs text-gray-500">${label}</span>
+          </div>
+          <span class="text-xs font-mono text-gray-500">${p.pct}%</span>
+        </div>
+        <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
+          <div class="h-2 rounded-full progress-bar ${barColor}" style="width:${p.pct}%"></div>
+        </div>
+        <p class="text-xs text-gray-400 truncate">${p.status}</p>
+      </div>`;
+    }).join('');
+
+    updateInstallingBadge();
+  }
+
+  /* ── pull ───────────────────────────────────────────────── */
+  async function pullModel(name) {
+    if (name in pulls) return; // already running
+
+    pulls[name] = { pct: 0, status: 'Connecting…', error: false, done: false };
+    updateInstallingBadge();
+    setTab('installing');
+
+    try {
+      const resp = await fetch(`/admin/api/models/${encodeURIComponent(name)}/pull`, { method: 'POST' });
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop();
+        for (const chunk of chunks) {
+          const raw = chunk.replace(/^data: /, '').trim();
+          if (!raw) continue;
+          try {
+            const ev = JSON.parse(raw);
+            if (ev.status === 'done') {
+              pulls[name] = { pct: 100, status: 'Complete!', error: false, done: true };
+              renderInstalling();
+              setTimeout(() => { delete pulls[name]; renderInstalling(); loadCatalog(); }, 2500);
+              return;
+            }
+            const pct = ev.total ? Math.round((ev.completed / ev.total) * 100) : pulls[name].pct;
+            pulls[name] = { pct, status: ev.status || pulls[name].status, error: false, done: false };
+            renderInstalling();
+          } catch { /* partial chunk */ }
+        }
+      }
+    } catch (err) {
+      pulls[name] = { pct: pulls[name]?.pct ?? 0, status: String(err), error: true, done: true };
+      renderInstalling();
+    }
+  }
+
+  /* ── delete ─────────────────────────────────────────────── */
+  async function deleteModel(name) {
+    if (!confirm(`Delete ${name}?`)) return;
+    await fetch(`/admin/api/models/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    loadCatalog();
+  }
+
+  /* ── init ───────────────────────────────────────────────── */
+  // Apply initial tab styling
+  document.getElementById('tab-all').className = ACTIVE;
+  ['installed', 'installing'].forEach(t => {
+    document.getElementById('tab-' + t).className = INACTIVE + (t === 'installing' ? ' flex items-center gap-1.5' : '');
+  });
+
+  async function init() {
+    await loadSystem();
+    await loadCatalog();
+  }
+
+  init();
+  setInterval(loadCatalog, 30000);
+  setInterval(loadSystem, 10000);
+</script>
+</body>
+</html>
