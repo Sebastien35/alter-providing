@@ -56,6 +56,22 @@ class AdminService:
                     yield f"data: {line}\n\n"
         yield "data: {\"status\":\"done\"}\n\n"
 
+    async def get_loaded_models(self) -> list[dict]:
+        """Returns models currently loaded in Ollama RAM (from /api/ps)."""
+        try:
+            r = await self._client.get(f"{self._ollama_url}/api/ps")
+            r.raise_for_status()
+            return [
+                {
+                    "name": m["name"],
+                    "size_mb": m.get("size", 0) // (1024 * 1024),
+                    "expires_at": m.get("expires_at"),
+                }
+                for m in r.json().get("models", [])
+            ]
+        except Exception:
+            return []
+
     async def delete_model(self, name: str) -> None:
         r = await self._client.request(
             "DELETE",

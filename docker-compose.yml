@@ -33,19 +33,26 @@ services:
     container_name: open-webui
     ports:
       - "3000:8080"
+    volumes:
+      - open-webui-data:/app/backend/data
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
+      # Route all chat through the gateway so it gets tracked (stats, queue depth, rate limiting)
+      - OPENAI_API_BASE_URL=http://gateway:8000/v1
+      - OPENAI_API_KEY=dev-key-1
       - WEBUI_SECRET_KEY=dev-secret-change-in-prod
+      # RAG embeddings still go directly to Ollama (not chat traffic, no need to track)
       - RAG_EMBEDDING_ENGINE=ollama
       - RAG_OLLAMA_BASE_URL=http://ollama:11434
     depends_on:
       - ollama
+      - gateway
     restart: unless-stopped
     networks:
       - llm-net
 
 volumes:
   ollama_models:
+  open-webui-data:
 
 networks:
   llm-net:

@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+
 import httpx
 from src.domain.queue.tracker import QueueTracker
 from src.infrastructure.config import Settings
@@ -12,6 +14,8 @@ class RoutingService:
         self._client = httpx.AsyncClient(timeout=300)
 
     async def chat(self, payload: dict) -> httpx.Response:
+        """Non-streaming chat — forces stream:false so Ollama returns one JSON object."""
+        payload = {**payload, "stream": False}
         self._queue.increment()
         try:
             return await self._client.post(
@@ -21,13 +25,19 @@ class RoutingService:
         finally:
             self._queue.decrement()
 
-    async def generate(self, payload: dict) -> httpx.Response:
+    async def chat_stream(self, payload: dict) -> AsyncIterator[bytes]:
+        """Streaming chat — yields raw NDJSON bytes from Ollama."""
+        payload = {**payload, "stream": True}
         self._queue.increment()
         try:
-            return await self._client.post(
-                f"{self._ollama_url}/api/generate",
+            async with self._client.stream(
+                "POST",
+                f"{self._ollama_url}/api/chat",
                 json=payload,
-            )
+                timeout=300,
+            ) as response:
+                async for chunk in response.aiter_bytes():
+                    yield chunk
         finally:
             self._queue.decrement()
 

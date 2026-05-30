@@ -3,6 +3,7 @@ from fastapi.security import APIKeyHeader
 
 from src.application.auth.service import AuthService
 from src.application.routing.service import RoutingService
+from src.domain.monitoring.stats import StatsCollector
 from src.domain.queue.tracker import QueueTracker
 from src.infrastructure.config import get_settings
 
@@ -10,6 +11,7 @@ _settings = get_settings()
 _queue = QueueTracker()
 _auth = AuthService(_settings)
 _router = RoutingService(_settings, _queue)
+_stats = StatsCollector()
 
 api_key_header = APIKeyHeader(name="Authorization", auto_error=False)
 
@@ -20,6 +22,10 @@ def get_queue() -> QueueTracker:
 
 def get_routing_service() -> RoutingService:
     return _router
+
+
+def get_stats() -> StatsCollector:
+    return _stats
 
 
 def require_api_key(
